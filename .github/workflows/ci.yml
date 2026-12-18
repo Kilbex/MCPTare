@@ -1,0 +1,23 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: swift test
+      - run: sh tools/build.sh
+      - run: .build/release/mcptare --version
+      - run: .build/release/mcptare --help
+      - run: .build/release/mcptare demo --json
+      - run: |
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          HOME="$tmp" .build/release/mcptare list --json
