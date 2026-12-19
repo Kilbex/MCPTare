@@ -7,6 +7,8 @@
 ![macOS 14 or later](https://img.shields.io/badge/macOS-14%2B-252936)
 ![Swift 6](https://img.shields.io/badge/Swift-6-e6532c)
 
+English · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md)
+
 ![MCPTare compares the size of two MCP tool catalogs over stdio, Streamable HTTP or legacy SSE](docs/assets/mcptare-hero.jpg)
 
 [Try the demo](#try-the-demo) · [Inspect your setup](#inspect-your-setup) · [Set a budget](#set-a-budget) · [Swift library](#swift-library)
@@ -102,6 +104,12 @@ for server in MCPDiscovery.discover(agents: [.claude, .codex]) where server.enab
 }
 ```
 
-Run `swift test` for the transport, discovery, budget and redaction fixtures. See [contributing](CONTRIBUTING.md), [security](SECURITY.md), [changes](CHANGELOG.md) and [MIT license](LICENSE) with [notices](NOTICE).
+Run `swift test` for the transport, discovery, budget, redaction and localization fixtures.
+
+## Localization
+
+MCPTare supports **English (`en`), Simplified Chinese (`zh-Hans`), Traditional Chinese (`zh-Hant`), Japanese (`ja`), Korean (`ko`), Spanish (`es`), French (`fr`), and German (`de`)**. By default the CLI follows `MCPTARE_LANG`, POSIX locale variables (`LC_ALL`, `LC_MESSAGES`, `LANG`), or macOS system language preferences. Pass `--lang CODE` to override per invocation (`mcptare demo --lang ja`), while `--json` output stays schema-stable across locales. Translations live in the standard Apple String Catalog at [Localization/Localizable.xcstrings](Localization/Localizable.xcstrings); run `python3 tools/sync-l10n.py` after updating entries.
+
+See [contributing](CONTRIBUTING.md), [security](SECURITY.md), [changes](CHANGELOG.md) and [MIT license](LICENSE) with [notices](NOTICE).
 
 **Related projects** · [Herdway](https://github.com/Kilbex/Herdway) brings MCP checks to a Mac app. [MemoPier](https://github.com/Kilbex/MemoPier) shares project decisions across agents. [QuotaPier](https://github.com/Kilbex/QuotaPier) tracks rate limits and resets.
