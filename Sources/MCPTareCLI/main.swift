@@ -3,9 +3,12 @@ import MCPTareKit
 
 @main
 struct MCPTareMain {
+    private static func tr(_ key: String) -> String { MCPTareLocalization.string(key) }
+
     static func main() async {
         MCPStdioClient.ignoreSIGPIPE()
-        let args = Array(CommandLine.arguments.dropFirst())
+        let rawArgs = Array(CommandLine.arguments.dropFirst())
+        let args = extractLeadingLanguage(rawArgs)
         guard let first = args.first else {
             printUsage()
             exit(0)
@@ -15,6 +18,7 @@ struct MCPTareMain {
             MCPDemo.runMockStdioServer(profile: args.dropFirst().first ?? "lean")
             exit(0)
         case "-h", "--help", "help":
+            _ = extractLanguageFlag(Array(args.dropFirst()))
             printUsage()
             exit(0)
         case "-V", "--version", "version":
@@ -29,20 +33,71 @@ struct MCPTareMain {
         case "probe":
             await runProbe(Array(args.dropFirst()))
         default:
-            fputs("Unknown command: \(first)\n\n", stderr)
+            fputs(MCPTareLocalization.format("Unknown command: %@", first) + "\n\n", stderr)
             printUsage()
             exit(2)
         }
     }
 
+    /// Consumes leading `--lang CODE` or `--lang=CODE` before the subcommand.
+    private static func extractLeadingLanguage(_ args: [String]) -> [String] {
+        var i = 0
+        while i < args.count {
+            let a = args[i]
+            if a == "--lang" {
+                guard i + 1 < args.count else { failUsage(tr("--lang requires a language code")) }
+                applyLanguage(args[i + 1])
+                i += 2
+            } else if a.hasPrefix("--lang=") {
+                applyLanguage(String(a.dropFirst("--lang=".count)))
+                i += 1
+            } else {
+                break
+            }
+        }
+        return Array(args[i...])
+    }
+
+    private static func extractLanguageFlag(_ args: [String]) -> [String] {
+        var out: [String] = []
+        var i = 0
+        while i < args.count {
+            let a = args[i]
+            if a == "--" {
+                out.append(contentsOf: args[i...])
+                break
+            } else if a == "--lang" {
+                guard i + 1 < args.count else { failUsage(tr("--lang requires a language code")) }
+                applyLanguage(args[i + 1])
+                i += 2
+            } else if a.hasPrefix("--lang=") {
+                applyLanguage(String(a.dropFirst("--lang=".count)))
+                i += 1
+            } else {
+                out.append(a)
+                i += 1
+            }
+        }
+        return out
+    }
+
+    private static func applyLanguage(_ raw: String) {
+        guard let parsed = MCPTareLanguage.parse(raw) else {
+            let supported = MCPTareLanguage.allCases.map(\.rawValue).joined(separator: ", ")
+            failUsage(MCPTareLocalization.format("Unknown language '%@'. Supported languages: %@", raw, supported))
+        }
+        MCPTareLocalization.overrideLanguage = parsed
+    }
+
     // MARK: - Commands
 
     private static func failUsage(_ message: String) -> Never {
-        fputs("Error: \(message)\n", stderr)
+        fputs(MCPTareLocalization.format("Error: %@", message) + "\n", stderr)
         exit(2)
     }
 
-    private static func runDemo(_ args: [String]) async {
+    private static func runDemo(_ rawArgs: [String]) async {
+        let args = extractLanguageFlag(rawArgs)
         var json = false
         var windowTokens = 200_000
         var i = 0
@@ -56,12 +111,12 @@ struct MCPTareMain {
                 i += 1
             case "--window":
                 guard i + 1 < args.count, let v = Int(args[i + 1]), v > 0 else {
-                    failUsage("--window requires a positive integer")
+                    failUsage(tr("--window requires a positive integer"))
                 }
                 windowTokens = v
                 i += 2
             default:
-                failUsage("Unknown option for demo: \(args[i])")
+                failUsage(MCPTareLocalization.format("Unknown option for demo: %@", args[i]))
             }
         }
         let exe = resolveExecutablePath()
@@ -69,16 +124,29 @@ struct MCPTareMain {
         if json {
             emitJSON(report)
         } else {
-            print("MCPTare \(MCPTareBuildInfo.version) — offline stdio demo (touches no user settings)")
+            print(MCPTareLocalization.format("MCPTare %@ — offline stdio demo (touches no user settings)", MCPTareBuildInfo.version))
             print("")
             printTableHeader()
             for entry in report.servers {
                 printResultRow(name: entry.name, agent: "demo", transport: "stdio", result: entry.result, windowTokens: report.contextWindowTokens)
             }
             print("")
-            print("Total tare: ~\(formatTokens(report.totalSchemaTokens)) tokens across \(report.totalTools) tools (\(String(format: "%.2f%%", report.contextSharePercent)) of \(formatTokens(report.contextWindowTokens)) context)")
+            let pct = String(format: "%.2f%%", report.contextSharePercent)
+            print(MCPTareLocalization.format(
+                "Total tare: ~%@ tokens across %lld tools (%@ of %@ context)",
+                formatTokens(report.totalSchemaTokens),
+                report.totalTools,
+                pct,
+                formatTokens(report.contextWindowTokens)
+            ))
             if let heaviest = report.servers.flatMap({ s in s.result.tools.map { (s.name, $0) } }).max(by: { $0.1.schemaTokensEstimate < $1.1.schemaTokensEstimate }) {
-                print("Heaviest tool: \(heaviest.0)::\(heaviest.1.name) (~\(formatTokens(heaviest.1.schemaTokensEstimate)) tokens, \(heaviest.1.schemaBytes) B)")
+                print(MCPTareLocalization.format(
+                    "Heaviest tool: %@::%@ (~%@ tokens, %lld B)",
+                    heaviest.0,
+                    heaviest.1.name,
+                    formatTokens(heaviest.1.schemaTokensEstimate),
+                    heaviest.1.schemaBytes
+                ))
             }
         }
         if report.servers.contains(where: { !$0.result.ok }) {
@@ -86,7 +154,8 @@ struct MCPTareMain {
         }
     }
 
-    private static func runList(_ args: [String]) {
+    private static func runList(_ rawArgs: [String]) {
+        let args = extractLanguageFlag(rawArgs)
         let opts = parseOptions(args, command: .list)
         let agents = parseAgents(opts.agents)
         let specs = MCPDiscovery.discover(agents: agents, projectDirectory: opts.project)
@@ -95,17 +164,22 @@ struct MCPTareMain {
             return
         }
         if specs.isEmpty {
-            print("No configured MCP servers found.")
+            print(tr("No configured MCP servers found."))
             return
         }
-        print(pad("AGENT", 13) + pad("SCOPE", 9) + pad("STATE", 9) + pad("PROTO", 7) + pad("SERVER", 24) + "SOURCE")
-        print(String(repeating: "-", count: 88))
+        let agentWidth = max(13, MCPTareLocalization.displayWidth(tr("AGENT")) + 2)
+        let scopeWidth = max(9, MCPTareLocalization.displayWidth(tr("SCOPE")) + 2)
+        let stateWidth = max(9, MCPTareLocalization.displayWidth(tr("STATE")) + 2)
+        let protoWidth = max(7, MCPTareLocalization.displayWidth(tr("PROTO")) + 2)
+        let serverWidth = max(24, MCPTareLocalization.displayWidth(tr("SERVER")) + 2)
+        print(pad(tr("AGENT"), agentWidth) + pad(tr("SCOPE"), scopeWidth) + pad(tr("STATE"), stateWidth) + pad(tr("PROTO"), protoWidth) + pad(tr("SERVER"), serverWidth) + tr("SOURCE"))
+        print(String(repeating: "-", count: agentWidth + scopeWidth + stateWidth + protoWidth + serverWidth + 26))
         for s in specs {
-            let agent = s.agent?.rawValue ?? "adhoc"
-            let state = s.enabled ? "enabled" : "disabled"
-            print(pad(agent, 13) + pad(s.scope.rawValue, 9) + pad(state, 9) + pad(s.transport.rawValue, 7) + pad(s.name, 24) + abbreviate(s.sourceFile))
+            let agent = s.agent?.rawValue ?? MCPConfigScope.adhoc.label
+            let state = s.enabled ? tr("enabled") : tr("disabled")
+            print(pad(agent, agentWidth) + pad(s.scope.label, scopeWidth) + pad(state, stateWidth) + pad(s.transport.rawValue, protoWidth) + pad(s.name, serverWidth) + abbreviate(s.sourceFile))
         }
-        print("\nFound \(specs.count) configured MCP definition(s). Discovery is read-only and launched nothing.")
+        print("\n" + MCPTareLocalization.format("Found %lld configured MCP definition(s). Discovery is read-only and launched nothing.", specs.count))
     }
 
     private struct WeighReport: Codable {
@@ -126,7 +200,8 @@ struct MCPTareMain {
         }
     }
 
-    private static func runWeigh(_ args: [String]) async {
+    private static func runWeigh(_ rawArgs: [String]) async {
+        let args = extractLanguageFlag(rawArgs)
         let opts = parseOptions(args, command: .weigh)
         let agents = parseAgents(opts.agents)
         var specs = MCPDiscovery.discover(agents: agents, projectDirectory: opts.project)
@@ -141,7 +216,7 @@ struct MCPTareMain {
             if opts.json {
                 emitJSON(WeighReport(contextWindowTokens: opts.windowTokens, totalServers: 0, passed: 0, failed: 0, skipped: 0, totalTools: 0, totalSchemaTokens: 0, contextSharePercent: 0, items: []))
             } else {
-                print("No matching enabled MCP servers found. Run `mcptare list` to inspect discovered configurations.")
+                print(tr("No matching enabled MCP servers found. Run `mcptare list` to inspect discovered configurations."))
             }
             return
         }
@@ -186,21 +261,30 @@ struct MCPTareMain {
             printTableHeader()
             for item in items {
                 if let res = item.result {
-                    printResultRow(name: item.spec.name, agent: item.spec.agent?.rawValue ?? "adhoc", transport: item.spec.transport.rawValue, result: res, windowTokens: opts.windowTokens)
+                    printResultRow(name: item.spec.name, agent: item.spec.agent?.rawValue ?? MCPConfigScope.adhoc.label, transport: item.spec.transport.rawValue, result: res, windowTokens: opts.windowTokens)
                 } else {
-                    print(pad(item.spec.name, 22) + pad(item.spec.agent?.rawValue ?? "adhoc", 12) + pad(item.spec.transport.rawValue, 7) + pad("SKIP", 8) + (item.skippedReason ?? ""))
+                    let reason = item.skippedReason.map(tr) ?? ""
+                    let cols = resultColumnWidths()
+                    print(pad(item.spec.name, cols.server) + pad(item.spec.agent?.rawValue ?? MCPConfigScope.adhoc.label, cols.agent) + pad(item.spec.transport.rawValue, cols.proto) + pad(tr("SKIP"), cols.status) + reason)
                 }
             }
             print("")
-            print("Total tare: ~\(formatTokens(totalTokens)) tokens across \(totalTools) tools (\(String(format: "%.2f%%", share)) of \(formatTokens(opts.windowTokens)) context)")
-            print("Summary: \(passed) passed, \(failed) failed, \(skipped) skipped")
+            let pct = String(format: "%.2f%%", share)
+            print(MCPTareLocalization.format(
+                "Total tare: ~%@ tokens across %lld tools (%@ of %@ context)",
+                formatTokens(totalTokens),
+                totalTools,
+                pct,
+                formatTokens(opts.windowTokens)
+            ))
+            print(MCPTareLocalization.format("Summary: %lld passed, %lld failed, %lld skipped", passed, failed, skipped))
             if opts.topTools > 0 {
                 let ranked = items.compactMap { item -> [(String, MCPToolInfo)]? in
                     guard let res = item.result, res.ok else { return nil }
                     return res.tools.map { (item.spec.name, $0) }
                 }.flatMap { $0 }.sorted { $0.1.schemaTokensEstimate > $1.1.schemaTokensEstimate }
                 if !ranked.isEmpty {
-                    print("\nHeaviest tools:")
+                    print("\n" + tr("Heaviest tools:"))
                     for (srv, tool) in ranked.prefix(opts.topTools) {
                         print("  ~\(pad(formatTokens(tool.schemaTokensEstimate), 8)) \(srv)::\(tool.name) (\(tool.schemaBytes) B)")
                     }
@@ -209,7 +293,7 @@ struct MCPTareMain {
         }
 
         if let maxTokens = opts.maxTokens, totalTokens > maxTokens {
-            fputs("Token budget exceeded: ~\(totalTokens) tokens > limit \(maxTokens)\n", stderr)
+            fputs(MCPTareLocalization.format("Token budget exceeded: ~%lld tokens > limit %lld", totalTokens, maxTokens) + "\n", stderr)
             exit(1)
         }
         if failed > 0 {
@@ -233,12 +317,12 @@ struct MCPTareMain {
 
         let knownProbeFlags: Set<String> = [
             "--stdio", "--http", "--sse", "--header", "--env", "--cwd",
-            "--timeout", "--max-tokens", "--window", "--json", "-h", "--help",
+            "--timeout", "--max-tokens", "--window", "--lang", "--json", "-h", "--help",
         ]
 
         func setTransport(_ next: MCPTransport) {
             if transport != nil {
-                failUsage("Specify only one transport (--stdio, --http, or --sse)")
+                failUsage(tr("Specify only one transport (--stdio, --http, or --sse)"))
             }
             transport = next
         }
@@ -246,6 +330,11 @@ struct MCPTareMain {
         var i = 0
         while i < args.count {
             let a = args[i]
+            if a.hasPrefix("--lang=") && !(transport == .stdio && command != nil) {
+                applyLanguage(String(a.dropFirst("--lang=".count)))
+                i += 1
+                continue
+            }
             switch a {
             case "-h", "--help":
                 if transport == .stdio && command != nil {
@@ -254,6 +343,15 @@ struct MCPTareMain {
                 } else {
                     printUsage()
                     exit(0)
+                }
+            case "--lang":
+                if transport == .stdio && command != nil {
+                    cmdArgs.append(a)
+                    i += 1
+                } else {
+                    guard i + 1 < args.count else { failUsage(tr("--lang requires a language code")) }
+                    applyLanguage(args[i + 1])
+                    i += 2
                 }
             case "--stdio":
                 if transport == .stdio && command != nil {
@@ -265,7 +363,7 @@ struct MCPTareMain {
                 i += 1
                 if i < args.count && args[i] == "--" {
                     i += 1
-                    guard i < args.count else { failUsage("--stdio requires a command") }
+                    guard i < args.count else { failUsage(tr("--stdio requires a command")) }
                     command = args[i]
                     name = URL(fileURLWithPath: args[i]).lastPathComponent
                     cmdArgs.append(contentsOf: args[(i + 1)...])
@@ -273,7 +371,7 @@ struct MCPTareMain {
                     continue
                 }
                 guard i < args.count, !knownProbeFlags.contains(args[i]) else {
-                    failUsage("--stdio requires a command")
+                    failUsage(tr("--stdio requires a command"))
                 }
                 command = args[i]
                 name = URL(fileURLWithPath: args[i]).lastPathComponent
@@ -289,57 +387,57 @@ struct MCPTareMain {
                     }
                     i = args.count
                 } else {
-                    failUsage("Unexpected '--' without --stdio")
+                    failUsage(tr("Unexpected '--' without --stdio"))
                 }
             case "--http":
                 setTransport(.http)
-                guard i + 1 < args.count else { failUsage("--http requires a URL") }
+                guard i + 1 < args.count else { failUsage(tr("--http requires a URL")) }
                 url = args[i + 1]
                 name = URL(string: args[i + 1])?.host ?? "http"
                 i += 2
             case "--sse":
                 setTransport(.sse)
-                guard i + 1 < args.count else { failUsage("--sse requires a URL") }
+                guard i + 1 < args.count else { failUsage(tr("--sse requires a URL")) }
                 url = args[i + 1]
                 name = URL(string: args[i + 1])?.host ?? "sse"
                 i += 2
             case "--header":
-                guard i + 1 < args.count else { failUsage("--header requires 'Name: Value'") }
+                guard i + 1 < args.count else { failUsage(tr("--header requires 'Name: Value'")) }
                 let parts = args[i + 1].split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
                 let key = parts.first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
                 guard parts.count == 2, !key.isEmpty else {
-                    failUsage("Invalid --header value; expected 'Name: Value'")
+                    failUsage(tr("Invalid --header value; expected 'Name: Value'"))
                 }
                 headers[key] = String(parts[1]).trimmingCharacters(in: .whitespaces)
                 i += 2
             case "--env":
-                guard i + 1 < args.count else { failUsage("--env requires 'KEY=VALUE'") }
+                guard i + 1 < args.count else { failUsage(tr("--env requires 'KEY=VALUE'")) }
                 let parts = args[i + 1].split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
                 let key = parts.first.map(String.init) ?? ""
                 guard parts.count == 2, !key.isEmpty else {
-                    failUsage("Invalid --env value; expected 'KEY=VALUE'")
+                    failUsage(tr("Invalid --env value; expected 'KEY=VALUE'"))
                 }
                 env[key] = String(parts[1])
                 i += 2
             case "--cwd":
-                guard i + 1 < args.count else { failUsage("--cwd requires a directory path") }
+                guard i + 1 < args.count else { failUsage(tr("--cwd requires a directory path")) }
                 cwd = args[i + 1]
                 i += 2
             case "--timeout":
                 guard i + 1 < args.count, let v = Double(args[i + 1]), v.isFinite, v > 0 else {
-                    failUsage("--timeout requires a positive number of seconds")
+                    failUsage(tr("--timeout requires a positive number of seconds"))
                 }
                 timeout = v
                 i += 2
             case "--max-tokens":
                 guard i + 1 < args.count, let v = Int(args[i + 1]), v >= 0 else {
-                    failUsage("--max-tokens requires a non-negative integer")
+                    failUsage(tr("--max-tokens requires a non-negative integer"))
                 }
                 maxTokens = v
                 i += 2
             case "--window":
                 guard i + 1 < args.count, let v = Int(args[i + 1]), v > 0 else {
-                    failUsage("--window requires a positive integer")
+                    failUsage(tr("--window requires a positive integer"))
                 }
                 windowTokens = v
                 i += 2
@@ -351,13 +449,13 @@ struct MCPTareMain {
                     cmdArgs.append(a)
                     i += 1
                 } else {
-                    failUsage("Unknown option for probe: \(a)")
+                    failUsage(MCPTareLocalization.format("Unknown option for probe: %@", a))
                 }
             }
         }
 
         guard let transport else {
-            fputs("Usage: mcptare probe (--stdio <cmd> [args...] | --http <url> | --sse <url>) [--header K:V] [--env K=V] [--cwd DIR] [--timeout SEC] [--max-tokens N] [--window N] [--json]\n", stderr)
+            fputs(tr("Usage: mcptare probe (--stdio <cmd> [args...] | --http <url> | --sse <url>) [--header K:V] [--env K=V] [--cwd DIR] [--timeout SEC] [--max-tokens N] [--window N] [--lang CODE] [--json]") + "\n", stderr)
             exit(2)
         }
         let spec = MCPServerSpec(name: name, agent: nil, scope: .adhoc, transport: transport, command: command, args: cmdArgs, env: env, url: url, headers: headers, cwd: cwd)
@@ -366,25 +464,25 @@ struct MCPTareMain {
             emitJSON(result)
         } else {
             printTableHeader()
-            printResultRow(name: spec.name, agent: "adhoc", transport: spec.transport.rawValue, result: result, windowTokens: windowTokens)
+            printResultRow(name: spec.name, agent: MCPConfigScope.adhoc.label, transport: spec.transport.rawValue, result: result, windowTokens: windowTokens)
             if !result.ok, let err = result.error {
-                print("\nError (\(result.failedStage?.label ?? "failed")): \(err)")
+                print("\n" + MCPTareLocalization.format("Error (%@): %@", result.failedStage?.label ?? tr("failed"), err))
                 if !result.stderrTail.isEmpty {
                     print("stderr:\n\(result.stderrTail)")
                 }
             } else if !result.tools.isEmpty {
-                print("\nTools (sorted by schema token tare):")
+                print("\n" + tr("Tools (sorted by schema token tare):"))
                 for tool in result.tools.prefix(20) {
                     print("  ~\(pad(formatTokens(tool.schemaTokensEstimate), 8)) \(tool.name) (\(tool.schemaBytes) B)")
                 }
                 if result.tools.count > 20 {
-                    print("  … and \(result.tools.count - 20) more")
+                    print("  " + MCPTareLocalization.format("… and %lld more", result.tools.count - 20))
                 }
             }
         }
         if !result.ok { exit(1) }
         if let maxTokens, result.schemaTokensEstimate > maxTokens {
-            fputs("Token budget exceeded: ~\(result.schemaTokensEstimate) tokens > limit \(maxTokens)\n", stderr)
+            fputs(MCPTareLocalization.format("Token budget exceeded: ~%lld tokens > limit %lld", result.schemaTokensEstimate, maxTokens) + "\n", stderr)
             exit(1)
         }
     }
@@ -422,62 +520,62 @@ struct MCPTareMain {
                 printUsage()
                 exit(0)
             case "--":
-                guard command == .weigh else { failUsage("list does not accept positional arguments") }
+                guard command == .weigh else { failUsage(tr("list does not accept positional arguments")) }
                 positionalOnly = true
                 i += 1
             case "--agent":
-                guard i + 1 < args.count else { failUsage("--agent requires a value") }
+                guard i + 1 < args.count else { failUsage(tr("--agent requires a value")) }
                 o.agents.append(args[i + 1])
                 i += 2
             case "--project":
-                guard i + 1 < args.count else { failUsage("--project requires a directory path") }
+                guard i + 1 < args.count else { failUsage(tr("--project requires a directory path")) }
                 o.project = args[i + 1]
                 i += 2
             case "--json":
                 o.json = true
                 i += 1
             case "--timeout":
-                guard command == .weigh else { failUsage("--timeout is only valid for weigh") }
+                guard command == .weigh else { failUsage(tr("--timeout is only valid for weigh")) }
                 guard i + 1 < args.count, let v = Double(args[i + 1]), v.isFinite, v > 0 else {
-                    failUsage("--timeout requires a positive number of seconds")
+                    failUsage(tr("--timeout requires a positive number of seconds"))
                 }
                 o.timeout = v
                 i += 2
             case "--max-tokens":
-                guard command == .weigh else { failUsage("--max-tokens is only valid for weigh") }
+                guard command == .weigh else { failUsage(tr("--max-tokens is only valid for weigh")) }
                 guard i + 1 < args.count, let v = Int(args[i + 1]), v >= 0 else {
-                    failUsage("--max-tokens requires a non-negative integer")
+                    failUsage(tr("--max-tokens requires a non-negative integer"))
                 }
                 o.maxTokens = v
                 i += 2
             case "--window":
-                guard command == .weigh else { failUsage("--window is only valid for weigh") }
+                guard command == .weigh else { failUsage(tr("--window is only valid for weigh")) }
                 guard i + 1 < args.count, let v = Int(args[i + 1]), v > 0 else {
-                    failUsage("--window requires a positive integer")
+                    failUsage(tr("--window requires a positive integer"))
                 }
                 o.windowTokens = v
                 i += 2
             case "--top":
-                guard command == .weigh else { failUsage("--top is only valid for weigh") }
+                guard command == .weigh else { failUsage(tr("--top is only valid for weigh")) }
                 guard i + 1 < args.count, let v = Int(args[i + 1]), v >= 0 else {
-                    failUsage("--top requires a non-negative integer")
+                    failUsage(tr("--top requires a non-negative integer"))
                 }
                 o.topTools = v
                 i += 2
             case "--trust-project":
-                guard command == .weigh else { failUsage("--trust-project is only valid for weigh") }
+                guard command == .weigh else { failUsage(tr("--trust-project is only valid for weigh")) }
                 o.trustProject = true
                 i += 1
             case "--include-disabled":
-                guard command == .weigh else { failUsage("--include-disabled is only valid for weigh") }
+                guard command == .weigh else { failUsage(tr("--include-disabled is only valid for weigh")) }
                 o.includeDisabled = true
                 i += 1
             default:
                 if a.hasPrefix("-") {
-                    failUsage("Unknown option: \(a)")
+                    failUsage(MCPTareLocalization.format("Unknown option: %@", a))
                 }
                 guard command == .weigh else {
-                    failUsage("Unexpected argument for list: \(a)")
+                    failUsage(MCPTareLocalization.format("Unexpected argument for list: %@", a))
                 }
                 o.positional.append(a)
                 i += 1
@@ -496,7 +594,7 @@ struct MCPTareMain {
                 .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
             for token in tokens {
                 guard !token.isEmpty, let agent = MCPAgent(rawValue: token) else {
-                    failUsage("Unknown agent '\(token)'. Valid agents: \(valid)")
+                    failUsage(MCPTareLocalization.format("Unknown agent '%@'. Valid agents: %@", token, valid))
                 }
                 if seen.insert(agent).inserted {
                     matched.append(agent)
@@ -517,13 +615,28 @@ struct MCPTareMain {
         return URL(fileURLWithPath: arg0).standardizedFileURL.path
     }
 
+    private static func resultColumnWidths() -> (server: Int, agent: Int, proto: Int, status: Int, initCol: Int, tools: Int, tokens: Int) {
+        (
+            server: max(22, MCPTareLocalization.displayWidth(tr("SERVER")) + 2),
+            agent: max(12, MCPTareLocalization.displayWidth(tr("AGENT")) + 2),
+            proto: max(7, MCPTareLocalization.displayWidth(tr("PROTO")) + 2),
+            status: max(8, MCPTareLocalization.displayWidth(tr("STATUS")) + 2),
+            initCol: max(9, MCPTareLocalization.displayWidth(tr("INIT")) + 2),
+            tools: max(7, MCPTareLocalization.displayWidth(tr("TOOLS")) + 2),
+            tokens: max(13, MCPTareLocalization.displayWidth(tr("TARE TOKENS")) + 2)
+        )
+    }
+
     private static func printTableHeader() {
-        print(pad("SERVER", 22) + pad("AGENT", 12) + pad("PROTO", 7) + pad("STATUS", 8) + pad("INIT", 9) + pad("TOOLS", 7) + pad("TARE TOKENS", 13) + "WINDOW %")
-        print(String(repeating: "-", count: 88))
+        let c = resultColumnWidths()
+        let line = pad(tr("SERVER"), c.server) + pad(tr("AGENT"), c.agent) + pad(tr("PROTO"), c.proto) + pad(tr("STATUS"), c.status) + pad(tr("INIT"), c.initCol) + pad(tr("TOOLS"), c.tools) + pad(tr("TARE TOKENS"), c.tokens) + tr("WINDOW %")
+        print(line)
+        print(String(repeating: "-", count: max(88, MCPTareLocalization.displayWidth(line) + 2)))
     }
 
     private static func printResultRow(name: String, agent: String, transport: String, result: MCPBenchResult, windowTokens: Int) {
-        let status = result.ok ? "OK" : (result.isBenchLimit ? "LIMIT" : "FAIL")
+        let c = resultColumnWidths()
+        let status = result.ok ? tr("OK") : (result.isBenchLimit ? tr("LIMIT") : tr("FAIL"))
         let initText = result.initializeMs > 0 ? String(format: "%.0f ms", result.initializeMs) : "—"
         let tools = result.ok ? "\(result.toolCount)" : "—"
         let tokens = result.ok ? "~\(formatTokens(result.schemaTokensEstimate))" : "—"
@@ -539,7 +652,7 @@ struct MCPTareMain {
         } else {
             share = "—"
         }
-        print(pad(name, 22) + pad(agent, 12) + pad(transport, 7) + pad(status, 8) + pad(initText, 9) + pad(tools, 7) + pad(tokens, 13) + share)
+        print(pad(name, c.server) + pad(agent, c.agent) + pad(transport, c.proto) + pad(status, c.status) + pad(initText, c.initCol) + pad(tools, c.tools) + pad(tokens, c.tokens) + share)
     }
 
     private static func formatTokens(_ n: Int) -> String {
@@ -549,9 +662,7 @@ struct MCPTareMain {
     }
 
     private static func pad(_ s: String, _ width: Int) -> String {
-        guard width > 1 else { return String(s.prefix(max(0, width))) }
-        if s.count >= width { return String(s.prefix(width - 1)) + " " }
-        return s + String(repeating: " ", count: width - s.count)
+        MCPTareLocalization.pad(s, width)
     }
 
     private static func abbreviate(_ path: String) -> String {
@@ -574,28 +685,6 @@ struct MCPTareMain {
     }
 
     private static func printUsage() {
-        print("""
-        mcptare \(MCPTareBuildInfo.version) — weigh the token tare and health of MCP servers
-
-        USAGE:
-          mcptare demo [--window N] [--json]
-              Run a 1-second offline demo over real stdio pipes (touches no settings).
-
-          mcptare list [--agent claude,codex,antigravity,cursor,opencode,copilot] [--project DIR] [--json]
-              Discover configured MCP servers read-only without launching anything.
-
-          mcptare weigh [NAME|AGENT...] [--agent LIST] [--project DIR] [--trust-project]
-                        [--include-disabled] [--timeout SEC] [--max-tokens N] [--window N]
-                        [--top N] [--json]
-              Probe configured servers, measure handshake latency and tool-schema token tare.
-              Aliases: check, budget.
-
-          mcptare probe (--stdio [--] CMD [ARGS...] | --http URL | --sse URL)
-                        [--header K:V] [--env K=V] [--cwd DIR] [--timeout SEC]
-                        [--max-tokens N] [--window N] [--json]
-              Probe any MCP server directly without reading agent configuration files.
-
-          mcptare --version | --help
-        """)
+        print(MCPTareLocalization.format("cli.usage", MCPTareBuildInfo.version))
     }
 }

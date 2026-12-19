@@ -1435,3 +1435,65 @@ private final class MockMCPURLProtocol: URLProtocol, @unchecked Sendable {
         }
     }
 }
+
+@Suite("MCPTareLocalization", .serialized)
+struct MCPTareLocalizationTests {
+    @Test("Language parsing and resolution respect explicit flag, env vars, POSIX C, and preferred languages")
+    func languageResolution() {
+        #expect(MCPTareLanguage.parse("en") == .en)
+        #expect(MCPTareLanguage.parse("zh_CN.UTF-8") == .zhHans)
+        #expect(MCPTareLanguage.parse("zh-Hans") == .zhHans)
+        #expect(MCPTareLanguage.parse("zh-TW") == .zhHant)
+        #expect(MCPTareLanguage.parse("zh-Hant") == .zhHant)
+        #expect(MCPTareLanguage.parse("ja_JP.UTF-8") == .ja)
+        #expect(MCPTareLanguage.parse("ko_KR") == .ko)
+        #expect(MCPTareLanguage.parse("es-ES") == .es)
+        #expect(MCPTareLanguage.parse("fr_FR") == .fr)
+        #expect(MCPTareLanguage.parse("de-DE") == .de)
+        #expect(MCPTareLanguage.parse("C.UTF-8") == .en)
+        #expect(MCPTareLanguage.parse("unknown-xx") == nil)
+
+        #expect(MCPTareLanguage.resolve(explicit: "ja", environment: ["MCPTARE_LANG": "ko", "LANG": "fr_FR.UTF-8"], preferredLanguages: ["de"]) == .ja)
+        #expect(MCPTareLanguage.resolve(environment: ["MCPTARE_LANG": "zh-TW", "LC_ALL": "ja_JP.UTF-8"], preferredLanguages: ["es"]) == .zhHant)
+        #expect(MCPTareLanguage.resolve(environment: ["LC_ALL": "C.UTF-8"], preferredLanguages: ["ja-JP"]) == .en)
+        #expect(MCPTareLanguage.resolve(environment: ["LANG": "ko_KR.UTF-8"], preferredLanguages: ["en-US"]) == .ko)
+        #expect(MCPTareLanguage.resolve(environment: [:], preferredLanguages: ["zh-Hans-CN"]) == .zhHans)
+    }
+
+    @Test("Catalog covers all keys across all 8 languages and localizes stage labels and policy refusals")
+    func catalogCoverageAndRuntimeLabels() {
+        let englishKeys = Set(MCPTareL10nCatalog.tables[.en]?.keys.map { $0 } ?? [])
+        #expect(!englishKeys.isEmpty)
+        for lang in MCPTareLanguage.allCases {
+            let table = MCPTareL10nCatalog.tables[lang] ?? [:]
+            #expect(Set(table.keys) == englishKeys, "Language \(lang.rawValue) key mismatch")
+            for (k, v) in table {
+                #expect(!v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "Empty value for \(lang.rawValue): \(k)")
+            }
+        }
+        MCPTareLocalization.withLanguage(.zhHans) {
+            #expect(MCPCheckStage.configuration.label == "配置")
+            #expect(MCPConfigScope.project.label == "项目")
+            #expect(MCPCheckPolicyRules.remoteRefusal(url: "https://api.example.com/mcp", headers: ["Host": "x"])?.contains("Host") == true)
+        }
+        MCPTareLocalization.withLanguage(.ja) {
+            #expect(MCPCheckStage.tools.label == "ツール検出")
+            #expect(MCPConfigScope.user.label == "ユーザー")
+        }
+        MCPTareLocalization.withLanguage(.ko) {
+            #expect(MCPCheckStage.connection.label == "연결")
+            #expect(MCPConfigScope.local.label == "로컬")
+        }
+    }
+
+    @Test("CJK display width and padding align East Asian columns properly")
+    func displayWidthAndPadding() {
+        #expect(MCPTareLocalization.displayWidth("SERVER") == 6)
+        #expect(MCPTareLocalization.displayWidth("服务器") == 6)
+        #expect(MCPTareLocalization.displayWidth("サーバー") == 8)
+        #expect(MCPTareLocalization.displayWidth("서버") == 4)
+        let padded = MCPTareLocalization.pad("服务器", 10)
+        #expect(MCPTareLocalization.displayWidth(padded) == 10)
+        #expect(padded == "服务器    ")
+    }
+}

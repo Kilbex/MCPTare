@@ -28,15 +28,15 @@ public enum MCPCheckPolicyRules {
     public static func remoteRefusal(url: String?, headers: [String: String], inheritedOrigin: String? = nil) -> String? {
         guard let origin = fixedOrigin(url),
               inheritedOrigin.map({ $0 == origin }) ?? true else {
-            return "Use a fixed HTTP or HTTPS destination with no user information or variables in its scheme, host or port. Then rescan."
+            return MCPTareLocalization.string("Use a fixed HTTP or HTTPS destination with no user information or variables in its scheme, host or port. Then rescan.")
         }
         for name in headers.keys {
             guard !name.isEmpty,
                   name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "!#$%&'*+-.^_`|~".contains($0)) }) else {
-                return "Correct the invalid HTTP header name in this server's configuration."
+                return MCPTareLocalization.string("Correct the invalid HTTP header name in this server's configuration.")
             }
             if name.lowercased() == "host" {
-                return "Remove the custom Host header so the request goes to the reviewed destination."
+                return MCPTareLocalization.string("Remove the custom Host header so the request goes to the reviewed destination.")
             }
         }
         return nil
@@ -47,7 +47,7 @@ public enum MCPCheckPolicyRules {
         let nul: (String) -> Bool = { $0.unicodeScalars.contains("\u{0}") }
         guard nul(executable) || args.contains(where: nul) || (cwd.map(nul) ?? false)
                 || env.contains(where: { nul($0.key) || nul($0.value) }) else { return nil }
-        return "the command line or environment holds a NUL character, which a process cannot be started with"
+        return MCPTareLocalization.string("the command line or environment holds a NUL character, which a process cannot be started with")
     }
 
     /// Resolves an executable command on the provided environment PATH or relative to the working/source folder.

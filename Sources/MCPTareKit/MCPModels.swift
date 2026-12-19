@@ -12,15 +12,15 @@ public enum MCPCheckStage: String, Codable, Hashable, Sendable {
 
     public var label: String {
         switch self {
-        case .configuration: "Configuration"
-        case .policy: "Tool policy / approval"
-        case .environment: "Environment prerequisites"
-        case .workingDirectory: "Working directory"
-        case .executable: "Executable"
-        case .connection: "Connection"
-        case .initialize: "MCP initialize"
-        case .tools: "Tool discovery"
-        case .complete: "MCP handshake"
+        case .configuration: MCPTareLocalization.string("Configuration")
+        case .policy: MCPTareLocalization.string("Tool policy / approval")
+        case .environment: MCPTareLocalization.string("Environment prerequisites")
+        case .workingDirectory: MCPTareLocalization.string("Working directory")
+        case .executable: MCPTareLocalization.string("Executable")
+        case .connection: MCPTareLocalization.string("Connection")
+        case .initialize: MCPTareLocalization.string("MCP initialize")
+        case .tools: MCPTareLocalization.string("Tool discovery")
+        case .complete: MCPTareLocalization.string("MCP handshake")
         }
     }
 }
@@ -156,6 +156,11 @@ public enum MCPAgent: String, Codable, Hashable, Sendable, CaseIterable, Identif
 /// Scope where an MCP server definition was discovered.
 public enum MCPConfigScope: String, Codable, Hashable, Sendable {
     case user, project, local, plugin, adhoc
+
+    /// Localized display label for terminal and UI surfaces (keeps `rawValue` stable for JSON and IDs).
+    public var label: String {
+        MCPTareLocalization.string("scope.\(rawValue)")
+    }
 }
 
 /// Standalone description of a configured or ad-hoc MCP server to inspect or probe.
