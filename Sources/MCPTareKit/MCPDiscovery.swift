@@ -276,7 +276,7 @@ public enum MCPDiscovery {
         return specs
     }
 
-    /// Lightweight TOML section reader for Codex `[mcp_servers.<name>]` and its `env` / `http_headers` tables.
+    /// Reads Codex MCP definitions in ordinary tables, dotted keys, and inline tables.
     public static func parseCodexTOML(_ text: String, scope: MCPConfigScope, projectPath: String?, sourceFile: String) -> [MCPServerSpec] {
         struct Draft {
             var type: String?
@@ -293,26 +293,23 @@ public enum MCPDiscovery {
             var startupTimeoutMs: Double?
         }
         var drafts: [String: Draft] = [:]
-        var section: [String] = []
-        let cleanText = text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
-
-        for line in logicalTOMLLines(cleanText) {
-            guard !line.isEmpty else { continue }
-            if line.hasPrefix("[[") && line.hasSuffix("]]") {
-                // Array-of-tables headers are outside `[mcp_servers.*]`; reset section so keys never bleed.
-                section = []
-                continue
-            }
-            if line.hasPrefix("[") && line.hasSuffix("]") {
-                let inner = String(line.dropFirst().dropLast())
-                section = splitTOMLKeyPath(inner)
-                continue
-            }
-            guard let eq = firstUnquotedEquals(in: line) else { continue }
-            let lhs = String(line[..<eq]).trimmingCharacters(in: .whitespaces)
+        func readAssignment(_ line: String, in section: [String]) {
+            guard let eq = firstUnquotedEquals(in: line) else { return }
+            let key = splitTOMLKeyPath(String(line[..<eq]))
+            let fullPath = section + key
+            guard !key.isEmpty, fullPath.first == "mcp_servers" else { return }
             let rawVal = String(line[line.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
-            let fullPath = section + splitTOMLKeyPath(lhs)
-            guard fullPath.first == "mcp_servers", fullPath.count >= 3 else { continue }
+
+            // Expand only the server map, individual servers and their string maps.
+            // Each descent adds a key, so arbitrary nested values cannot extend recursion.
+            let isStringMap = fullPath.count == 3 && ["env", "http_headers", "env_http_headers"].contains(fullPath[2])
+            if fullPath.count < 3 || isStringMap {
+                guard rawVal.hasPrefix("{"), rawVal.hasSuffix("}") else { return }
+                for entry in splitTOML(String(rawVal.dropFirst().dropLast()), separator: ",") {
+                    readAssignment(entry, in: fullPath)
+                }
+                return
+            }
             let serverName = fullPath[1]
             var draft = drafts[serverName] ?? Draft()
 
@@ -330,16 +327,7 @@ public enum MCPDiscovery {
                     if let v = parseTOMLPositiveDouble(rawVal) { draft.startupTimeoutSec = v }
                 case "startup_timeout_ms":
                     if let v = parseTOMLPositiveDouble(rawVal) { draft.startupTimeoutMs = v }
-                case "bearer_token_env_var":
-                    if let v = parseTOMLString(rawVal), isValidEnvVarName(v) { draft.bearerTokenEnvVar = v }
-                case "env":
-                    draft.env.merge(parseTOMLInlineStringTable(rawVal)) { _, new in new }
-                case "http_headers":
-                    draft.headers.merge(parseTOMLInlineStringTable(rawVal)) { _, new in new }
-                case "env_http_headers":
-                    for (k, v) in parseTOMLInlineStringTable(rawVal) where isValidEnvVarName(v) {
-                        draft.envHeaders[k] = "${\(v)}"
-                    }
+                case "bearer_token_env_var": draft.bearerTokenEnvVar = parseTOMLString(rawVal)
                 default: break
                 }
             } else if fullPath.count == 4 {
@@ -348,27 +336,30 @@ public enum MCPDiscovery {
                     draft.env[entryKey] = v
                 } else if fullPath[2] == "http_headers", let v = parseTOMLString(rawVal) {
                     draft.headers[entryKey] = v
-                } else if fullPath[2] == "env_http_headers", let v = parseTOMLString(rawVal), isValidEnvVarName(v) {
-                    draft.envHeaders[entryKey] = "${\(v)}"
+                } else if fullPath[2] == "env_http_headers", let v = parseTOMLString(rawVal) {
+                    draft.envHeaders[entryKey] = v
                 }
             }
             drafts[serverName] = draft
         }
 
+        var section: [String]? = []
+        let cleanText = text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
+        for line in logicalTOMLLines(cleanText) {
+            if line.hasPrefix("[[") && line.hasSuffix("]]") {
+                // Keys below an array-of-tables belong to that element, never to the root.
+                section = nil
+            } else if line.hasPrefix("[") && line.hasSuffix("]") {
+                let path = splitTOMLKeyPath(String(line.dropFirst().dropLast()))
+                section = path.isEmpty ? nil : path
+            } else if let section {
+                readAssignment(line, in: section)
+            }
+        }
+
         return drafts.sorted(by: { $0.key < $1.key }).map { name, d in
-            var mergedHeaders: [String: String] = [:]
-            func setHeader(_ key: String, _ value: String) {
-                let lower = key.lowercased()
-                for existing in mergedHeaders.keys where existing.lowercased() == lower {
-                    mergedHeaders.removeValue(forKey: existing)
-                }
-                mergedHeaders[key] = value
-            }
-            for (k, v) in d.envHeaders.sorted(by: { $0.key < $1.key }) { setHeader(k, v) }
-            if let bearer = d.bearerTokenEnvVar {
-                setHeader("Authorization", "Bearer ${\(bearer)}")
-            }
-            for (k, v) in d.headers.sorted(by: { $0.key < $1.key }) { setHeader(k, v) }
+            let mergedHeaders = codexHeaders(httpHeaders: d.headers, envHTTPHeaders: d.envHeaders,
+                                             bearerTokenEnvVar: d.bearerTokenEnvVar)
             let transport = inferTransport(rawType: d.type, command: d.command, url: d.url)
             let timeout = d.startupTimeoutSec ?? d.startupTimeoutMs.map { $0 / 1000.0 }
             return MCPServerSpec(
@@ -378,6 +369,26 @@ public enum MCPDiscovery {
                 enabled: d.enabled, startupTimeoutSec: timeout
             )
         }
+    }
+
+    /// Merges raw Codex header settings case-insensitively without reading the environment.
+    /// Explicit headers override the bearer token, which overrides environment-backed headers.
+    public static func codexHeaders(
+        httpHeaders: [String: String],
+        envHTTPHeaders: [String: String],
+        bearerTokenEnvVar: String?
+    ) -> [String: String] {
+        var merged: [String: (String, String)] = [:]
+        for (name, variable) in envHTTPHeaders.sorted(by: { $0.key < $1.key }) where isValidEnvVarName(variable) {
+            merged[name.lowercased()] = (name, "${\(variable)}")
+        }
+        if let bearerTokenEnvVar, isValidEnvVarName(bearerTokenEnvVar) {
+            merged["authorization"] = ("Authorization", "Bearer ${\(bearerTokenEnvVar)}")
+        }
+        for (name, value) in httpHeaders.sorted(by: { $0.key < $1.key }) {
+            merged[name.lowercased()] = (name, value)
+        }
+        return Dictionary(uniqueKeysWithValues: merged.values)
     }
 
     private static func isValidEnvVarName(_ name: String) -> Bool {
@@ -521,117 +532,91 @@ public enum MCPDiscovery {
         return line
     }
 
-    private static func splitTOMLKeyPath(_ raw: String) -> [String] {
+    // Split only at top level. Commas in argument arrays and inline tables, and dots
+    // in quoted keys, belong to their values. Keep escapes until the string is decoded.
+    private static func splitTOML(_ text: String, separator: Character) -> [String] {
         var parts: [String] = []
-        var current = ""
-        var inDouble = false, inSingle = false, escaped = false
-        for ch in raw {
-            if inDouble {
-                if escaped { current.append(ch); escaped = false }
-                else if ch == "\\" { escaped = true }
-                else if ch == "\"" { inDouble = false }
-                else { current.append(ch) }
-            } else if inSingle {
-                if ch == "'" { inSingle = false }
-                else { current.append(ch) }
-            } else if ch == "\"" {
-                inDouble = true
-            } else if ch == "'" {
-                inSingle = true
-            } else if ch == "." {
-                parts.append(current.trimmingCharacters(in: .whitespaces))
-                current = ""
-            } else {
-                current.append(ch)
+        var start = text.startIndex
+        var quote: Character?
+        var escaped = false
+        var depth = 0
+        for index in text.indices {
+            let ch = text[index]
+            if let delimiter = quote {
+                if escaped { escaped = false }
+                else if delimiter == "\"" && ch == "\\" { escaped = true }
+                else if ch == delimiter { quote = nil }
+            } else if ch == "\"" || ch == "'" {
+                quote = ch
+            } else if ch == "[" || ch == "{" {
+                depth += 1
+            } else if ch == "]" || ch == "}" {
+                guard depth > 0 else { return [] }
+                depth -= 1
+            } else if ch == separator && depth == 0 {
+                parts.append(String(text[start..<index]))
+                start = text.index(after: index)
             }
         }
-        if !current.trimmingCharacters(in: .whitespaces).isEmpty {
-            parts.append(current.trimmingCharacters(in: .whitespaces))
-        }
+        guard quote == nil, depth == 0 else { return [] }
+        parts.append(String(text[start...]))
         return parts
     }
 
-    private static func unquoteTOMLKey(_ key: String) -> String {
-        parseTOMLString(key) ?? key
+    private static func splitTOMLKeyPath(_ raw: String) -> [String] {
+        var keys: [String] = []
+        for part in splitTOML(raw, separator: ".") {
+            let key = part.trimmingCharacters(in: .whitespaces)
+            guard !key.isEmpty else { return [] }
+            keys.append(parseTOMLString(key) ?? key)
+        }
+        return keys
     }
 
     private static func parseTOMLString(_ raw: String) -> String? {
         let s = raw.trimmingCharacters(in: .whitespaces)
-        if s.hasPrefix("\""), s.hasSuffix("\""), s.count >= 2 {
-            if let decoded = try? JSONSerialization.jsonObject(with: Data(s.utf8), options: [.fragmentsAllowed]) as? String {
-                return decoded
+        guard let quote = s.first, quote == "\"" || quote == "'", s.last == quote, s.count >= 2 else { return nil }
+        let body = s.dropFirst().dropLast()
+        guard quote == "\"", body.contains("\\") else { return String(body) }
+        // Preserve the previous best-effort reading of malformed escapes. Dropping an argument
+        // here would also change the position of every argument after it.
+        return decodeTOMLEscapes(body) ?? String(body)
+    }
+
+    private static func decodeTOMLEscapes(_ body: Substring) -> String? {
+        // Codex accepts TOML escapes outside JSON's string syntax. Decode each escape once so a
+        // literal backslash followed by a Unicode escape's spelling stays literal.
+        var scalars = body.unicodeScalars.makeIterator()
+        var value = ""
+        while let scalar = scalars.next() {
+            guard scalar == "\\" else { value.unicodeScalars.append(scalar); continue }
+            guard let escape = scalars.next() else { return nil }
+            switch escape {
+            case "\"", "\\": value.unicodeScalars.append(escape)
+            case "b": value.append("\u{8}")
+            case "t": value.append("\t")
+            case "n": value.append("\n")
+            case "f": value.append("\u{C}")
+            case "r": value.append("\r")
+            case "e": value.append("\u{1B}")
+            case "x", "u", "U":
+                let digits = escape == "x" ? 2 : escape == "u" ? 4 : 8
+                var code: UInt32 = 0
+                for _ in 0..<digits {
+                    guard let digit = scalars.next(), digit.isASCII, let n = Character(digit).hexDigitValue else { return nil }
+                    code = (code << 4) | UInt32(n)
+                }
+                guard let decoded = Unicode.Scalar(code) else { return nil }
+                value.unicodeScalars.append(decoded)
+            default: return nil
             }
-            return String(s.dropFirst().dropLast())
         }
-        if s.hasPrefix("'"), s.hasSuffix("'"), s.count >= 2 {
-            return String(s.dropFirst().dropLast())
-        }
-        return nil
+        return value
     }
 
     private static func parseTOMLStringArray(_ raw: String) -> [String] {
         let s = raw.trimmingCharacters(in: .whitespaces)
         guard s.hasPrefix("["), s.hasSuffix("]") else { return [] }
-        let inner = String(s.dropFirst().dropLast())
-        var items: [String] = []
-        var cur = ""
-        var inDouble = false, inSingle = false, escaped = false
-        for ch in inner {
-            if inDouble {
-                cur.append(ch)
-                if escaped { escaped = false }
-                else if ch == "\\" { escaped = true }
-                else if ch == "\"" { inDouble = false }
-            } else if inSingle {
-                cur.append(ch)
-                if ch == "'" { inSingle = false }
-            } else if ch == "\"" {
-                inDouble = true; cur.append(ch)
-            } else if ch == "'" {
-                inSingle = true; cur.append(ch)
-            } else if ch == "," {
-                if let parsed = parseTOMLString(cur) { items.append(parsed) }
-                cur = ""
-            } else {
-                cur.append(ch)
-            }
-        }
-        if let parsed = parseTOMLString(cur) { items.append(parsed) }
-        return items
-    }
-
-    private static func parseTOMLInlineStringTable(_ raw: String) -> [String: String] {
-        let s = raw.trimmingCharacters(in: .whitespaces)
-        guard s.hasPrefix("{"), s.hasSuffix("}") else { return [:] }
-        let inner = String(s.dropFirst().dropLast())
-        var out: [String: String] = [:]
-        var cur = ""
-        var inDouble = false, inSingle = false, escaped = false
-        func flush() {
-            guard let eq = firstUnquotedEquals(in: cur) else { return }
-            let k = unquoteTOMLKey(String(cur[..<eq]).trimmingCharacters(in: .whitespaces))
-            if let v = parseTOMLString(String(cur[cur.index(after: eq)...])) { out[k] = v }
-        }
-        for ch in inner {
-            if inDouble {
-                cur.append(ch)
-                if escaped { escaped = false }
-                else if ch == "\\" { escaped = true }
-                else if ch == "\"" { inDouble = false }
-            } else if inSingle {
-                cur.append(ch)
-                if ch == "'" { inSingle = false }
-            } else if ch == "\"" {
-                inDouble = true; cur.append(ch)
-            } else if ch == "'" {
-                inSingle = true; cur.append(ch)
-            } else if ch == "," {
-                flush(); cur = ""
-            } else {
-                cur.append(ch)
-            }
-        }
-        flush()
-        return out
+        return splitTOML(String(s.dropFirst().dropLast()), separator: ",").compactMap(parseTOMLString)
     }
 }

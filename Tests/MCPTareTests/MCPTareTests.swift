@@ -382,6 +382,7 @@ struct MCPTareTests {
 
         [[projects]]
         command = "SHOULD_NOT_BLEED"
+        mcp_servers.example.command = "ONLY_IN_THIS_ARRAY"
         enabled = false
 
         [mcp_servers.remote_api]
@@ -653,6 +654,51 @@ struct MCPTareTests {
         #expect(stdioNanRes["ok"] as? Bool == true)
     }
 
+    @Test("Codex inline server tables preserve nested arguments, environment, headers and disabled state")
+    func codexInlineServerTables() throws {
+        let local = #"{ command = "node", args = ["run", "a, \"b\"", '[]},#'], env = { "A.B" = "x,y", LOG = "debug" }, enabled = false }"#
+        let remote = #"{ url = "https://example.invalid/mcp", env_http_headers = { "X-Org" = "ORG_ID" }, startup_timeout_ms = 1_500 }"#
+        for text in [
+            "mcp_servers = { 'a.b' = \(local), api = \(remote) }",
+            "mcp_servers.'a.b' = \(local)\nmcp_servers.api = \(remote)",
+            "[mcp_servers]\n'a.b' = \(local)\napi = \(remote)",
+        ] {
+            let specs = MCPDiscovery.parseCodexTOML(text, scope: .project, projectPath: "/tmp/project", sourceFile: "config.toml")
+            #expect(specs.map(\.name) == ["a.b", "api"])
+            let node = try #require(specs.first { $0.name == "a.b" })
+            #expect(node.scope == .project && node.transport == .stdio && !node.enabled)
+            #expect(node.command == "node")
+            #expect(node.args == ["run", "a, \"b\"", "[]},#"])
+            #expect(node.env == ["A.B": "x,y", "LOG": "debug"])
+            let api = try #require(specs.first { $0.name == "api" })
+            #expect(api.transport == .http && api.enabled)
+            #expect(api.headers["X-Org"] == "${ORG_ID}")
+            #expect(api.startupTimeoutSec == 1.5)
+        }
+    }
+
+    @Test("Codex quoted TOML keys decode escapes and preserve whitespace inside quotes")
+    func codexQuotedKeys() throws {
+        let toml = #"""
+        [mcp_servers."heavy\u002dserver"]
+        command = "mcptare"
+        [mcp_servers."heavy\U0000002Dserver".env]
+        "KEY\u005fNAME" = "value"
+        [mcp_servers.heavy-server.http_headers]
+        "X\x2DMode" = "demo"
+        [mcp_servers." heavy-server "]
+        command = "other"
+        args = ["\U0001F600", "\x41\e", "\\U00000041", '\U00000041']
+        """#
+        let specs = MCPDiscovery.parseCodexTOML(toml, scope: .user, projectPath: nil, sourceFile: "config.toml")
+        #expect(specs.map(\.name) == [" heavy-server ", "heavy-server"])
+        #expect(specs.first?.args == ["😀", "A\u{1B}", #"\U00000041"#, #"\U00000041"#])
+        let heavy = try #require(specs.first { $0.name == "heavy-server" })
+        #expect(heavy.command == "mcptare")
+        #expect(heavy.env == ["KEY_NAME": "value"])
+        #expect(heavy.headers == ["X-Mode": "demo"])
+    }
+
     @Test("Codex TOML merges bearer_token_env_var, env_http_headers, and http_headers case-insensitively")
     func codexTOMLCaseInsensitiveHeaders() {
         let toml = """
@@ -671,6 +717,13 @@ struct MCPTareTests {
         #expect(headers["X-API-Key"] == "literal")
         #expect(headers["x-api-key"] == nil)
         #expect(headers["X-Org"] == "${ORG_ENV}")
+
+        let placeholders = MCPDiscovery.codexHeaders(
+            httpHeaders: [:],
+            envHTTPHeaders: ["authorization": "LOWER_PRIORITY", "X-Org": "ORG", "X-Invalid": "INVALID:-fallback"],
+            bearerTokenEnvVar: "TOKEN"
+        )
+        #expect(placeholders == ["Authorization": "Bearer ${TOKEN}", "X-Org": "${ORG}"])
     }
 
     @Test("MCPRedactor redacts templated URLs, bare query secrets, Bearer after key headers, and DB URIs")
@@ -1186,6 +1239,18 @@ struct MCPTareTests {
         #expect(weighOut.status == 0)
         let weighObj = try JSONSerialization.jsonObject(with: Data(weighOut.stdout.utf8)) as? [String: Any]
         #expect(weighObj?["skipped"] as? Int == 1)
+
+        // Inline definitions must count toward a CI budget just like section-based definitions.
+        let inline = "mcp_servers.lean = { command = '\(cliURL.path)', args = ['__demo-server', 'lean'] }"
+        try Data(inline.utf8).write(to: tmp.appending(path: "config.toml"))
+        let inlineBudget = try runCLI(
+            ["weigh", "--agent", "codex", "--max-tokens", "10", "--json", "lean"],
+            env: ["HOME": tmp.path, "CODEX_HOME": tmp.path]
+        )
+        #expect(inlineBudget.status == 1)
+        #expect(inlineBudget.stderr.contains("Token budget exceeded"))
+        let inlineReport = try JSONSerialization.jsonObject(with: Data(inlineBudget.stdout.utf8)) as? [String: Any]
+        #expect(inlineReport?["totalTools"] as? Int == 3)
 
         // probe --max-tokens budget enforcement
         let overBudget = try runCLI(["probe", "--stdio", cliURL.path, "__demo-server", "lean", "--max-tokens", "10"])
